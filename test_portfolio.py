@@ -99,7 +99,11 @@ class PortfolioTests(unittest.TestCase):
 
         with closing(Portfolio(":memory:", 1_000_000, clock=clock)) as memory:
             expected = replay(memory, False)
-        self.assertEqual(replay(self.p, True), expected)
+        actual = replay(self.p, True)
+        # Independent portfolios have different durable identities but identical economics.
+        self.assertNotEqual(actual["account_id"], expected["account_id"])
+        expected["account_id"] = actual["account_id"]
+        self.assertEqual(actual, expected)
         self.assertEqual(expected["available"], 710_900)
         self.assertEqual(expected["reserved"], 0)
         self.assertEqual(expected["positions"][A], 3)
