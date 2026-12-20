@@ -1,5 +1,14 @@
 # ARGOS 매매 모듈 개발 지침
 
+## 5.4 키움 주문 규격과 로컬 대조
+
+- [키움 매수 예제](https://openapi.kiwoom.com/m/guide/index?guideNum=06)와 [매도](https://openapi.kiwoom.com/m/guide/apiguide/13/kt10001)의 주문 경로에 맞춰 KRX 현금 지정가 매수·매도(`kt10000`, `kt10001`)를 구성한다. 정정(`kt10002`)과 취소(`kt10003`)는 [공식 정정 예제](https://github.com/Kiwoom-Securities/Kiwoom-REST-API/blob/main/examples/국내주식/주문/modify_domestic_stock_order.py)와 [공식 취소 예제](https://github.com/Kiwoom-Securities/Kiwoom-REST-API/blob/main/examples/국내주식/주문/cancel_domestic_stock_order.py)의 원주문번호와 잔량을 사용한다.
+- [주문체결 00](https://openapi.kiwoom.com/m/guide/apiguide/14/00)의 계좌·시장·종목·원주문 연결을 검사한다. 체결번호와 주문번호를 함께 사용한다. 단위 가격·수량(914·915)을 반영하고 누적 수량(911)과 미체결 수량(902)으로 교차 검증한다. 이 연습에서는 한 거래일에 임시 원장 하나를 사용한다.
+- [주문체결현황](https://openapi.kiwoom.com/m/guide/apiguide/08/kt00009), [미체결](https://openapi.kiwoom.com/m/guide/apiguide/08/ka10075), [보유·매매가능 수량](https://openapi.kiwoom.com/m/guide/apiguide/08/kt00018)을 비교한다. 예수금과 주문가능액은 [kt00001 필드 참고 자료](https://kiwoom.dev/e/kiwoom/account-estimated-deposit-d1-d2-kt00001)를 바탕으로 연습 계좌의 현금·가용액을 넣는다. 실계좌의 결제일별 예수금 계산은 검증 범위에서 제외한다.
+- [호출 한도 안내](https://openapi.kiwoom.com/m/intro)에 맞춰 시험 서버에서 가상 시각 기준 200ms 이내 중복 호출을 제한한다. 클라이언트는 인증·조회·연속조회·주문을 합쳐 210ms 간격을 둔다. 만료 30초 전 갱신, 읽기 인증 실패 시 1회 재시도, 주문성 요청 재시도 금지를 검사한다. 이 단일 시험만의 정책이며 실제 여러 앱과 계좌에 걸친 유량은 미측정이다.
+- `Trial`은 시도 ID와 예약을 SQLite 한 트랜잭션에서 기록하고 송신 직전 버전·기한·중지 상태를 다시 본다. 응답 유실 시 예약을 유지하고 전량 조회 후 대조한다. 합성 주문이 하나인 전용 계좌에서만 유일한 접수와 체결을 복원한다. 여러 거래 주체가 있는 실제 계좌에 종목·가격·수량 추론을 적용하지 않는다. 미확인 정정·취소는 잠금을 유지한다.
+- 시험의 재시작은 서버를 유지한 채 SQLite 이미지를 다시 열고 인증 상태를 새로 만드는 방식이다. 중단된 실제 프로세스의 영구 원장 복구와 공급자별 미확인 코드 대조는 별도 시험이 필요하다. 로컬 오류 코드 401·429·9001은 이 서버의 시험용 값이다.
+
 ## 5.1 주문 통지와 대조
 
 [모의 서버](BROKER_SERVER.md)는 원장과 독립적으로 잔고와 예약을 계산한다. `Portfolio.transaction()` 안에서 조회 결과를 적용하고 하나라도 불일치하면 전부 되돌린다. 접수 결과를 모를 때 `reject_unknown`은 전체 조회에서 미접수가 확인된 경우에만 사용한다. `replace`는 확인된 잔량의 가격만 정정한다. 동일 명령이나 체결 ID의 경제적 내용이 바뀌면 적용하지 않는다.

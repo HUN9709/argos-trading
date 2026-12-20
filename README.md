@@ -2,6 +2,23 @@
 
 [portfolio.py](portfolio.py)의 모의 원장은 SQLite 파일 하나에 다종목 거래, 예약, 입출금과 일별 결산을 보존한다. 수수료와 매도세는 선택한 가상 요율에 따라 체결마다 계산한다. 이 모듈은 실제 증권사에 연결하지 않는다. 상위 저장소의 경로는 `modules/argos-trading`이다.
 
+## 5.4 키움 주문 규격 로컬 시험
+
+[시험 실행기](kiwoom_orders.py)는 새 합성 판단 한 건으로 [주문 어댑터](kiwoom_adapter.py)와 [로컬 서버](kiwoom_fixture.py)를 함께 구동한다. 외부 주문은 항상 잠겨 있다. 인터넷, 실제 키, 사용자 원장을 사용하지 않는다. HTTP는 이 프로세스가 연 `127.0.0.1`의 임시 포트만 쓴다. 주문체결 통지는 기본 시험에서 메모리로, 추가 시험에서 로컬 WebSocket으로 전달한다.
+
+이 폴더에서 다음 명령으로 검증한다. 마지막 줄은 `websockets==15.0.1`이 설치된 환경에서 선택해 실행한다.
+
+```powershell
+python -B kiwoom_orders.py normal
+python -B kiwoom_orders.py unknown
+python -B -m unittest test_kiwoom_orders -v
+python -B verify_kiwoom_ws.py -v
+```
+
+`simulate(evaluation, scenario, used=집합)`은 아래 연습과 같은 합성 입력을 사용한다. `normal`, `reject`, `unknown`, `blocked`를 지원한다. 결과의 `api_ids`는 인증과 조회를 포함한 로컬 요청 순서다. `local_requests`는 주문·정정·취소 요청 수, `notifications`는 중복을 포함한 주문 통지 수다. `external_requests`는 항상 0이다. 매도는 별도 보유 종목을 만든 [모듈 시험](test_kiwoom_orders.py)에서 확인한다.
+
+이번 범위는 국내 현금 지정가와 잔량 전부의 정정·취소다. 토큰과 유량은 가상 시각으로 시험한다. 실제 증권사 응답, 결제일별 현금, 비용, 인증 만료 및 모의투자 지원 여부는 미검증이다. [규격 출처와 구현 경계](DEVELOPMENT.md) 및 [실패 시나리오](SCENARIOS.md)를 참고한다.
+
 ## 5.4 로컬 모의 주문과 대조
 
 이 폴더에서 `python -B rehearsal.py normal`로 한 번의 로컬 주문 흐름을 확인한다. 마지막 인자를 `reject`, `unknown`, `blocked`로 바꿔 장애를 재현한다. [단독 시험](test_rehearsal.py)은 `python -B -m unittest test_rehearsal test_broker -v`로 실행한다. 네 시나리오 모두 키움 모의·실전 주문은 잠겨 있으며 외부 요청은 0건이다.
