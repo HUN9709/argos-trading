@@ -97,7 +97,7 @@ class MockBroker:
         _number(_number(qty, 1) * _number(price, 1))
         if _number(fee_bps) + _number(tax_bps) > 10_000:
             raise ValueError("수수료율과 세율을 확인하세요.")
-        if outcome not in ("normal", "lost_absent", "lost_open", "lost_partial"):
+        if outcome not in ("normal", "rejected", "lost_absent", "lost_open", "lost_partial"):
             raise ValueError("접수 응답 종류를 확인하세요.")
         if outcome == "lost_partial" and qty < 2:
             raise ValueError("부분 체결은 2주 이상 주문하세요.")
@@ -185,7 +185,7 @@ class MockBroker:
             return []
         balances = self._balances()
         available = balances["available"]
-        reason = None
+        reason = "mock_rejection" if outcome == "rejected" else None
         if op == "submit":
             order = {k: command[k] for k in ("request_id", "symbol", "action", "price",
                                               "qty", "fee_bps", "tax_bps")}
@@ -224,7 +224,7 @@ class MockBroker:
             event = self._record(kind, order)
             if outcome == "lost_partial":
                 self._fill(request_id, 1, None)
-        return [event] if outcome == "normal" else []
+        return [event] if outcome in ("normal", "rejected") else []
 
     def _fill(self, request_id, qty, price):
         s = self.state

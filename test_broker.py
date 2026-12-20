@@ -22,6 +22,16 @@ def account(broker, **kwargs):
 
 
 class BrokerTests(unittest.TestCase):
+    def test_injected_rejection_has_no_side_effects_on_balances(self):
+        b = MockBroker()
+        b.submit("r", A, "buy", 3, 90_000, outcome="rejected")
+        event, = b.advance()
+        self.assertEqual((event["kind"], event["reason"]), ("rejected", "mock_rejection"))
+        snapshot = account(b)
+        self.assertEqual(snapshot["events"], [event])
+        self.assertEqual((snapshot["reserved"], snapshot["cash"]), (0, 10_000_000))
+        self.assertFalse(snapshot["open_orders"])
+
     def test_delayed_command_cannot_be_declared_absent_before_resolution(self):
         b = MockBroker()
         self.assertIsNone(b.submit("a", A, "buy", 5, 90_000, delay=3))
