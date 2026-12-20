@@ -69,6 +69,39 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(rows[0]["filled_at"], best["occurred"])
         self.assertEqual(self.account.snapshot()["count"], 1)
 
+    def test_order_delay_excludes_earlier_trades_and_equal_instant(self):
+        order_at = AT.replace("10:00:00", "10:00:04")
+        after = AT.replace("10:00:00", "10:00:04.000001")
+        delayed = tick(second=3, collected=after, available=after)
+        at_order = tick(second=4)
+        valid = tick(second=5, occurred=after, collected=after, available=after)
+        [row] = self.batch([target()], [valid, delayed, at_order, tick(second=6)], order_at=order_at)
+        self.assertEqual(row["qty"], 10)
+        self.assertEqual((row["filled_at"], row["observed_at"]), (after, after))
+        self.assertEqual(row["tick_id"], valid["id"])
+
+    def test_order_delay_does_not_extend_interval(self):
+        order_at = AT.replace("10:00:00", "10:00:04.001")
+        [row] = self.batch([target()], [tick(second=4), tick(second=5, available=NEXT)], order_at=order_at)
+        self.assertEqual(row["status"], "unfilled")
+        self.assertEqual(self.account.snapshot()["count"], 0)
+
+    def test_order_and_bar_time_shape_rejects_ambiguous_or_out_of_range(self):
+        for when in (AT.replace("10:00:00", "09:59:59.9"), NEXT, AT.replace("+09", "+00"),
+                     AT.replace("00+09", "00.0000001+09"), False):
+            with self.subTest(when=when), self.assertRaises(ValueError):
+                self.batch([target()], [tick()], order_at=when)
+        with self.assertRaises(ValueError):
+            execute(self.account, AT.replace("00+09", "00.000001+09"), [target()], self.prices, [tick()])
+        self.assertEqual(self.account.snapshot()["count"], 0)
+
+    def test_simultaneous_receipts_honor_ingest_order(self):
+        arrived = tick(second=3)["available"]
+        ticks = [tick(second=1, available=arrived, ingest_seq=12, price=89_000),
+                 tick(second=2, available=arrived, ingest_seq=11, price=90_000)]
+        [row] = self.batch([target()], ticks)
+        self.assertEqual(row["price"], 90_000)
+
     def test_missing_fill_cannot_default_to_bar_close(self):
         [row] = self.batch([target()], [tick(occurred=AT), tick(available=NEXT)])
         self.assertEqual((row["status"], row["qty"], row["price"]), ("unfilled", 0, None))

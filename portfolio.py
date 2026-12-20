@@ -1,5 +1,5 @@
 """ARGOS local paper account. All amounts are integer KRW, quantities are shares."""
-from contextlib import nullcontext
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
@@ -164,6 +164,30 @@ class Portfolio:
     def close(self):
         self.db.close()
 
+    @contextmanager
+    def transaction(self, *, write=True):
+        """Keep a gateway event and its ledger changes in one SQLite commit."""
+        if not self.db.in_transaction:
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                yield self.db
+        elif not write:
+            yield self.db
+        else:
+            # A failed command may be caught and logged by the outer transaction.
+            # Roll back its writes without committing or discarding other events.
+            self.db.execute("SAVEPOINT portfolio_command")
+            try:
+                yield self.db
+            except BaseException:
+                # SQLite can abort the entire transaction on an I/O error.
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK TO portfolio_command")
+                raise
+            finally:
+                if self.db.in_transaction:
+                    self.db.execute("RELEASE portfolio_command")
+
     def _timestamp(self):
         return self.clock().astimezone(KST).isoformat(timespec="milliseconds")
 
@@ -266,12 +290,17 @@ class Portfolio:
                     movements=[dict(m) for m in reversed(moves)], daily=[dict(d) for d in reversed(daily)])
 
     def snapshot(self, prices=None):
-        with self.db:
-            self.db.execute("BEGIN")
+        with self.transaction(write=False):
             result = self._snapshot()
             if prices is not None:
                 result.update(_valuation(result, prices))
             return result
+
+    def _has_replacements(self):
+        # Pre-gateway accounts and serialized replay baselines have no link table.
+        return self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='paper_replacements'"
+        ).fetchone() is not None
 
     def statement(self, *, normalize_unknown=False):
         """Read every economic record in a single snapshot for independent reconciliation."""
@@ -286,14 +315,19 @@ class Portfolio:
                         cash_after FROM fills ORDER BY request_id, fill_id""",
             "movements": "SELECT request_id, day, amount, cash_after FROM movements ORDER BY request_id",
             "daily": "SELECT day, equity, net_flow, profit, fees, taxes FROM daily ORDER BY day",
+            # Pre-gateway ledgers cannot contain this terminal state, so their
+            # existing statement bytes stay identical.
+            "rejections": """SELECT request_id FROM orders WHERE unknown
+                             AND confirmed_at IS NULL AND cancelled_at IS NOT NULL
+                             ORDER BY request_id""",
         }
         digest = hashlib.sha256()
         counts = {}
-        in_transaction = self.db.in_transaction
-        with nullcontext() if in_transaction else self.db:
-            if not in_transaction:
-                self.db.execute("BEGIN")
+        with self.transaction(write=False):
             version = self._balances()["version"]
+            if self._has_replacements():
+                queries["replacements"] = """SELECT request_id, replacement_id, requested_qty
+                                             FROM paper_replacements ORDER BY request_id"""
             for name, query in queries.items():
                 counts[name] = 0
                 for row in self.db.execute(query):
@@ -308,8 +342,7 @@ class Portfolio:
         _amount(expected_version)
         if not _amount(amount, -MAX_INTEGER):
             raise ValueError("입출금액은 0원일 수 없습니다.")
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
+        with self.transaction():
             prior = self.db.execute("SELECT amount FROM movements WHERE request_id=?",
                                     (request_id,)).fetchone()
             if prior:
@@ -338,8 +371,7 @@ class Portfolio:
         if to_day is not None and (not isinstance(to_day, str)
                                    or date.fromisoformat(to_day).isoformat() != to_day):
             raise ValueError("날짜는 YYYY-MM-DD 형식이어야 합니다.")
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
+        with self.transaction():
             state = self._balances()
             day = state["day"]
             if to_day == day:
@@ -394,8 +426,7 @@ class Portfolio:
         instant_fee = instant_tax = None
         if instant is not None:
             instant_fee, instant_tax = self._charges(action, value, fee_bps, tax_bps, *instant)
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
+        with self.transaction():
             prior = self.db.execute(
                 """SELECT symbol, action, qty, price, instant_fee, instant_tax, owner,
                           unknown, fee_bps, tax_bps FROM orders WHERE request_id = ?""",
@@ -404,37 +435,48 @@ class Portfolio:
                 if tuple(prior) != (symbol, action, qty, price, instant_fee, instant_tax,
                                     owner, unknown, fee_bps, tax_bps):
                     raise ValueError("동일한 주문 ID에 서로 다른 요청이 들어왔습니다.")
+                if self._has_replacements() and self.db.execute(
+                        "SELECT 1 FROM paper_replacements WHERE replacement_id=?",
+                        (request_id,)).fetchone():
+                    raise ValueError("정정 주문에 사용된 ID입니다.")
                 return self._snapshot()
-            if self.db.execute("SELECT 1 FROM movements WHERE request_id=?", (request_id,)).fetchone():
-                raise ValueError("입출금에 사용된 ID입니다.")
-            state = self._balances()
-            _check_version(state, expected_version)
-            self._require_known(state)
-            pending = [o for o in state["open_orders"] if o["symbol"] == symbol]
-            if any(o["owner"] == "external" or o["status"] == "CANCELLING" for o in pending):
-                raise ValueError("외부 주문 또는 취소 대기 주문이 남아 있습니다.")
-            if any(o["action"] != action for o in pending):
-                raise ValueError("반대 주문의 취소 또는 체결을 먼저 확인하세요.")
-            if action == "buy":
-                exposure = state["positions"].get(symbol, 0) + sum(o["remaining"] for o in pending)
-                if exposure + qty > cap:
-                    raise ValueError(f"종목별 보유 한도는 {cap}주입니다.")
-                if value + (instant_fee if instant is not None else _cost(value, fee_bps)) > state["available"]:
-                    raise ValueError("주문 가능한 현금이 부족합니다.")
-            elif qty > state["sellable"].get(symbol, 0):
-                raise ValueError("매도 가능한 수량이 부족합니다.")
-            self.db.execute(
-                """INSERT INTO orders(request_id, symbol, action, qty, price, remaining,
-                   instant_fee, created_at, instant_tax, owner, unknown, fee_bps, tax_bps, day)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (request_id, symbol, action, qty, price, qty, instant_fee, self._timestamp(),
-                 instant_tax, owner, unknown, fee_bps, tax_bps, state["day"]))
+            self._insert_order(request_id, symbol, action, qty, price, expected_version,
+                               cap, fee_bps, tax_bps, owner, unknown, instant_fee, instant_tax)
             if instant_fee is not None:
                 self._record_fill(self._order(request_id), qty, price, "instant", instant_fee, instant_tax)
             # Last gate inside the write lock. An exception rolls back the whole order.
             if not callable(allowed) or allowed() is not True:
                 raise ValueError("모의 주문 허가가 만료되거나 중지됐습니다.")
             return self._advance()
+
+    def _insert_order(self, request_id, symbol, action, qty, price, expected_version, cap,
+                      fee_bps, tax_bps, owner, unknown=False, instant_fee=None, instant_tax=None):
+        """Apply the same account limits to new and confirmed replacement orders."""
+        if self.db.execute("SELECT 1 FROM movements WHERE request_id=?", (request_id,)).fetchone():
+            raise ValueError("입출금에 사용된 ID입니다.")
+        state = self._balances()
+        _check_version(state, expected_version)
+        self._require_known(state)
+        pending = [o for o in state["open_orders"] if o["symbol"] == symbol]
+        if any(o["owner"] == "external" or o["status"] == "CANCELLING" for o in pending):
+            raise ValueError("외부 주문 또는 취소 대기 주문이 남아 있습니다.")
+        if any(o["action"] != action for o in pending):
+            raise ValueError("반대 주문의 취소 또는 체결을 먼저 확인하세요.")
+        if action == "buy":
+            exposure = state["positions"].get(symbol, 0) + sum(o["remaining"] for o in pending)
+            if exposure + qty > cap:
+                raise ValueError(f"종목별 보유 한도는 {cap}주입니다.")
+            hold = _buy_hold(qty, price, fee_bps) if instant_fee is None else qty * price + instant_fee
+            if hold > state["available"]:
+                raise ValueError("주문 가능한 현금이 부족합니다.")
+        elif qty > state["sellable"].get(symbol, 0):
+            raise ValueError("매도 가능한 수량이 부족합니다.")
+        self.db.execute(
+            """INSERT INTO orders(request_id, symbol, action, qty, price, remaining,
+               instant_fee, created_at, instant_tax, owner, unknown, fee_bps, tax_bps, day)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (request_id, symbol, action, qty, price, qty, instant_fee, self._timestamp(),
+             instant_tax, owner, unknown, fee_bps, tax_bps, state["day"]))
 
     def _advance(self):
         self.db.execute("UPDATE account SET version = version + 1 WHERE id = 1")
@@ -454,16 +496,79 @@ class Portfolio:
         _identifier(request_id)
         if verified is not True:
             raise ValueError("독립 원장과 접수 결과 대조가 필요합니다.")
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
+        with self.transaction():
             order = self._order(request_id)
             if not order["unknown"]:
                 raise ValueError("접수 미확인 주문이 아닙니다.")
             if order["confirmed_at"]:
                 return self._snapshot()
+            if order["cancelled_at"]:
+                raise ValueError("이미 미접수로 확인된 주문입니다.")
             _check_version(self._balances(), expected_version)
             self.db.execute("UPDATE orders SET confirmed_at=? WHERE request_id=?",
                             (self._timestamp(), request_id))
+            return self._advance()
+
+    def reject_unknown(self, request_id, *, verified=False, expected_version=None):
+        """Release a submission hold only after a complete, negative broker lookup."""
+        _identifier(request_id)
+        if verified is not True:
+            raise ValueError("전체 주문·체결 조회로 미접수를 확인해야 합니다.")
+        with self.transaction():
+            order = self._order(request_id)
+            if (order["owner"] != "strategy" or not order["unknown"] or order["confirmed_at"]
+                    or order["qty"] != order["remaining"]):
+                raise ValueError("미접수로 확정할 수 없는 주문입니다.")
+            if order["cancelled_at"]:
+                return self._snapshot()
+            _check_version(self._balances(), expected_version)
+            # Keep the ID and the original reservation size as a terminal record.
+            # A missing confirmation distinguishes this from an accepted cancellation.
+            self.db.execute("UPDATE orders SET cancelled_at=? WHERE request_id=?",
+                            (self._timestamp(), request_id))
+            return self._advance()
+
+    def replace(self, request_id, *, replacement_id, price, qty=None, verified=False,
+                expected_version=None, cap=10):
+        """Apply a confirmed amendment notification. This never sends an order."""
+        _identifier(request_id)
+        _identifier(replacement_id)
+        _amount(price, 1)
+        _amount(cap)
+        if qty is not None:
+            _amount(qty, 1)
+        if verified is not True:
+            raise ValueError("정정 접수와 원주문 연결을 확인해야 합니다.")
+        with self.transaction():
+            order = self._order(request_id)
+            self.db.execute("""CREATE TABLE IF NOT EXISTS paper_replacements (
+                request_id TEXT PRIMARY KEY REFERENCES orders(request_id),
+                replacement_id TEXT NOT NULL UNIQUE REFERENCES orders(request_id),
+                requested_qty INTEGER, CHECK(request_id != replacement_id))""")
+            prior = self.db.execute(
+                """SELECT r.request_id, o.price, r.requested_qty FROM orders o
+                   LEFT JOIN paper_replacements r ON r.replacement_id=o.request_id
+                   WHERE o.request_id=?""", (replacement_id,)).fetchone()
+            if prior:
+                if tuple(prior) != (request_id, price, qty):
+                    raise ValueError("같은 정정 주문 ID에 다른 요청을 사용할 수 없습니다.")
+                return self._snapshot()
+            if (order["owner"] != "strategy" or order["cancelled_at"] or not order["remaining"]
+                    or (order["unknown"] and not order["confirmed_at"])):
+                raise ValueError("접수한 전략 주문의 미체결분만 정정할 수 있습니다.")
+            if qty is not None and qty > order["qty"]:
+                raise ValueError("원주문 수량을 초과해 정정할 수 없습니다.")
+            # Fills received after the amendment request take precedence. Release
+            # the old hold and recheck the new one inside the same write lock.
+            remaining = order["remaining"] if qty is None else min(qty, order["remaining"])
+            _amount(remaining * price)
+            self.db.execute("UPDATE orders SET cancelled_at=? WHERE request_id=?",
+                            (self._timestamp(), request_id))
+            self._insert_order(replacement_id, order["symbol"], order["action"], remaining,
+                               price, expected_version, cap, order["fee_bps"], order["tax_bps"],
+                               order["owner"])
+            self.db.execute("INSERT INTO paper_replacements VALUES (?,?,?)",
+                            (request_id, replacement_id, qty))
             return self._advance()
 
     def request_cancel(self, request_id, *, expected_version=None):
@@ -476,8 +581,7 @@ class Portfolio:
 
     def _cancel(self, request_id, expected_version, confirmed):
         _identifier(request_id)
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
+        with self.transaction():
             order = self._order(request_id)
             if order["owner"] != "strategy":
                 raise ValueError("외부 주문은 전략에서 취소할 수 없습니다.")
@@ -508,8 +612,7 @@ class Portfolio:
         _identifier(request_id)
         _identifier(fill_id)
         value = _amount(_amount(qty, 1) * _amount(price, 1))
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
+        with self.transaction():
             order = self._order(request_id)
             fee, tax = self._charges(order["action"], value, order["fee_bps"], order["tax_bps"],
                                      fee, tax)

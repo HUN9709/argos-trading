@@ -2,6 +2,10 @@
 
 [portfolio.py](portfolio.py)의 모의 원장은 SQLite 파일 하나에 다종목 거래, 예약, 입출금과 일별 결산을 보존한다. 수수료와 매도세는 선택한 가상 요율에 따라 체결마다 계산한다. 이 모듈은 실제 증권사에 연결하지 않는다. 상위 저장소의 경로는 `modules/argos-trading`이다.
 
+## 5.1 어댑터와 로컬 모의 서버
+
+[서버 사용법](BROKER_SERVER.md)에 가상 시계와 접수·체결·조회 예제가 있다. 이 폴더에서 `python -B -m unittest test_broker test_portfolio_gateway -v`로 서버와 다종목 원장을 각각 검증한다.
+
 ## 4단계 전략 성과와 승격 기준
 
 [performance.py](performance.py)는 모의 원장의 평가자산·체결 기록과 추론 소요 시간으로 전략별 결과를 계산한다. 모듈 폴더에서 `python -B -m unittest test_performance -v`로 단독 검증한다. 계좌나 외부 서비스에 연결하지 않는다.
