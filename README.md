@@ -108,3 +108,9 @@ python -B -m unittest discover
 | `available_krw`, `recorded_commands` | 최종 주문 가능액 1,300원, 모의 취소 명령 한 건 |
 
 모듈의 책임 범위, 호출 순서, 운영 전 준비는 [개발 지침](DEVELOPMENT.md)에 정리했다.
+
+## 5.4 키움 모의 계좌 전용 어댑터
+
+[kiwoom_mock54.py](kiwoom_mock54.py)는 상위 앱에서 명시적으로 시작하는 장중 검증에 사용한다. 키움 모의 전용 도메인을 고정하고 승인된 한 종목의 KRX 지정가 매수, 정정, 취소, 미체결·체결·잔고 조회만 지원한다. 계좌 식별자는 키에 묶인 해시로 대조한다. 키, 원래 계좌번호와 인증 응답을 브라우저로 보내지 않는다.
+
+이 모듈의 [독립 시험](test_kiwoom_mock54.py)은 `python -B -m unittest test_kiwoom_mock54 -v`로 실행한다. 전송 계층을 대체해 실제 계좌 없이 주문 필드와 제한을 확인한다.
