@@ -1,5 +1,15 @@
 # ARGOS 매매 모듈 · argos-trading
 
+## Python 환경
+
+[기준 버전](.python-version)은 Windows x64 CPython 3.13.9이며 [지원 범위](pyproject.toml)는 3.11~3.13이다. 저장소 루트에서 PowerShell 7으로 `.\setup.ps1`을 실행하면 [기본 의존성](requirements.txt)을 새 `.venv`에 설치하고 검사한다. 다른 인터프리터는 `-PythonExe D:\Python313\python.exe`로 지정한다. 기존 경로는 변경하지 않는다. 별도 경로는 `-Environment D:\venvs\argos-trading`, 오프라인 휠 폴더는 `-Wheelhouse D:\wheels`로 선택한다.
+
+스크립트를 실행할 수 없다면 `py -3.13 -m venv .venv` 후 `.\.venv\Scripts\python.exe -m pip install -r requirements.txt`를 실행한다. 아래 예시의 `python` 자리에 가상환경의 `.\.venv\Scripts\python.exe`를 사용한다.
+
+`-Profile dev`는 [개발·시험](requirements-dev.txt)용 `.venv-dev`를 만든다. WebSocket 로컬 대조는 개발 환경에서 실행한다.
+
+## 모듈 개요
+
 [portfolio.py](portfolio.py)의 모의 원장은 SQLite 파일 하나에 다종목 거래, 예약, 입출금과 일별 결산을 보존한다. 수수료와 매도세는 선택한 가상 요율에 따라 체결마다 계산한다. 이 모듈은 실제 증권사에 연결하지 않는다. 상위 저장소의 경로는 `modules/argos-trading`이다.
 
 ## 5.4 키움 주문 규격 로컬 시험
@@ -87,7 +97,7 @@ with closing(Portfolio(":memory:", initial_cash=1_000_000)) as account:
 
 ## 단독 실행
 
-SQLite를 포함한 Python 3.10 이상에서 이 저장소 최상위 폴더를 열고 실행한다. 추가 패키지나 키, 표준입력은 필요 없다.
+SQLite를 포함한 [지원 Python 환경](#python-환경)에서 이 저장소 최상위 폴더를 열고 실행한다. 추가 패키지나 키, 표준입력은 필요 없다.
 
 ```powershell
 python -B run.py
